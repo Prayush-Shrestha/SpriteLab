@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { sprites } from "@/data/sprites";
 import UserMenu from "@/components/UserMenu";
+import BrandLogo from "@/components/BrandLogo";
 
 const newPets = sprites.filter(s => s.isNew);
 
@@ -12,18 +13,9 @@ export default function Home() {
       <div className="ambient-orb orb-2" aria-hidden="true" />
 
       <header className="home-nav">
-        <Link className="brand" href="/">
-          <span className="brand-mark">✦</span>
-          <span>
-            sprite<span className="brand-light">lab</span>
-            <small>DESKTOP PET STUDIO</small>
-          </span>
-        </Link>
+        <BrandLogo />
 
         <div className="home-nav-right">
-          <Link href="/studio?collection=new" className="text-link">
-            New Arrivals
-          </Link>
           <UserMenu variant="nav" />
           <Link href="/studio" className="primary-button nav-cta">
             Open Studio <span>↗</span>

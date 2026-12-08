@@ -1,7 +1,9 @@
 import { app, BrowserWindow, Menu, nativeImage, net, protocol, Tray } from "electron";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { registerHandlers } from "./ipc-handlers.js";
+import { customPetsDir } from "./custom-pets.js";
 import {
   clearAllPets,
   closePet,
@@ -12,6 +14,24 @@ import {
   toggleSleepAll,
   triggerReactAll,
 } from "./pet-window.js";
+
+// Keep all Electron app data, cache, sessions, and logs on D: drive instead of C:\Users\...\AppData
+const D_DRIVE_DATA_ROOT = "D:\\DesktopPets\\SpriteLab\\data";
+try {
+  fs.mkdirSync(D_DRIVE_DATA_ROOT, { recursive: true });
+  app.setPath("userData", path.join(D_DRIVE_DATA_ROOT, "userData"));
+  app.setPath("sessionData", path.join(D_DRIVE_DATA_ROOT, "sessionData"));
+  app.setPath("cache", path.join(D_DRIVE_DATA_ROOT, "cache"));
+  app.setPath("logs", path.join(D_DRIVE_DATA_ROOT, "logs"));
+} catch {
+  // Fallback to default path if D: is unavailable
+}
+
+// Set explicit Windows AppUserModelId so the taskbar uses our SpriteLab icon instead of Electron's default atom
+app.setAppUserModelId("com.spritelab.desktop");
+
+// Allow pet sound effects & speech synthesis immediately without requiring a click first
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -124,11 +144,27 @@ app
         return new Response("Bad request", { status: 400 });
       }
       if (pathname.endsWith("/")) pathname += "index.html";
+      if (pathname.startsWith("/custom-sprites/")) {
+        const name = pathname.slice("/custom-sprites/".length);
+        if (!/^[a-z0-9-]+\.png$/.test(name)) return new Response("Forbidden", { status: 403 });
+        const customFile = path.resolve(customPetsDir(), name);
+        if (!customFile.startsWith(customPetsDir() + path.sep)) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return net.fetch(pathToFileURL(customFile).toString());
+      }
       const root = path.resolve(app.getAppPath(), app.isPackaged ? "out" : "public");
       const file = path.resolve(root, `.${pathname}`);
       if (!file.startsWith(root + path.sep)) return new Response("Forbidden", { status: 403 });
       return net.fetch(pathToFileURL(file).toString());
     });
+
+    const appIconPath = path.join(
+      app.getAppPath(),
+      app.isPackaged ? "out" : "public",
+      "icon.png"
+    );
+    const appIcon = nativeImage.createFromPath(appIconPath);
 
     const mainWindow = new BrowserWindow({
       width: 1440,
@@ -137,6 +173,7 @@ app
       minHeight: 650,
       backgroundColor: "#f6f2e9",
       title: "SpriteLab",
+      icon: appIcon,
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),
         nodeIntegration: false,
@@ -144,6 +181,7 @@ app
         sandbox: true,
       },
     });
+    mainWindow.setIcon(appIcon);
     mainWindow.setMenuBarVisibility(false);
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     mainWindow.webContents.on("will-navigate", (event, destination) => {

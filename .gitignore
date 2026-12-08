@@ -6,3 +6,7 @@ out/
 electron-dist/
 release/
 *.tsbuildinfo
+
+data/
+downloads/
+.env.local

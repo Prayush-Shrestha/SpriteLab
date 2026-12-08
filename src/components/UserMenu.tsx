@@ -17,6 +17,11 @@ export default function UserMenu({ variant = "nav" }: { variant?: "nav" | "sideb
     };
   }, []);
 
+  const handleLogout = () => {
+    void window.spriteLab?.clearAllPets().catch(() => {});
+    logoutUser();
+  };
+
   if (variant === "sidebar") {
     if (!user) {
       return (
@@ -36,13 +41,13 @@ export default function UserMenu({ variant = "nav" }: { variant?: "nav" | "sideb
         <div className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</div>
         <div className="user-meta">
           <strong>{user.name}</strong>
-          <small>{user.provider === "google" ? "Google · " : ""}{user.email}</small>
+          <small>{user.email}</small>
         </div>
         <button
           type="button"
           className="user-logout-btn"
           title="Log out"
-          onClick={() => logoutUser()}
+          onClick={handleLogout}
         >
           Out
         </button>
@@ -67,7 +72,7 @@ export default function UserMenu({ variant = "nav" }: { variant?: "nav" | "sideb
     <div className="nav-user-chip">
       <span className="user-avatar small">{user.name.slice(0, 1).toUpperCase()}</span>
       <span className="nav-user-name">{user.name}</span>
-      <button type="button" className="nav-logout" onClick={() => logoutUser()}>
+      <button type="button" className="nav-logout" onClick={handleLogout}>
         Log out
       </button>
     </div>

@@ -26,11 +26,20 @@
   Object.values(BLINK_FRAMES).forEach(preload);
   preload("blue-terminal-robot-walk.png");
 
+  function spriteUrlFor(name) {
+    if (!name) return "";
+    if (name.startsWith("custom:")) {
+      const f = name.slice("custom:".length);
+      return /^[a-z0-9-]+\.png$/.test(f) ? `/custom-sprites/${f}` : "";
+    }
+    return /^[a-z0-9-]+\.png$/.test(name) ? `/sprites/${name}` : "";
+  }
+
   const params = new URLSearchParams(location.search);
   const initialFile = params.get("sprite");
-  let currentFilename = initialFile && /^[a-z0-9-]+\.png$/.test(initialFile) ? initialFile : "";
+  let currentFilename = spriteUrlFor(initialFile) ? initialFile : "";
   if (currentFilename) {
-    img.src = `/sprites/${currentFilename}`;
+    img.src = spriteUrlFor(currentFilename);
   }
 
   let lastReactionId = 0;
@@ -39,14 +48,16 @@
   let currentState = "idle";
   let isMuted = false;
   let voiceEnabled = true;
-  let voicePitch = 1.4;
-  let voiceRate = 1.08;
+  let voicePitch = 1.25;
+  let voiceRate = 1.05;
   let walkFrame = false;
   let blinking = false;
   let typewriterTimer = 0;
 
-  // Cozy retro chiptune & Animal-Crossing-style vocal pips via WebAudio
+  // ==================== REALISTIC PER-PET AUDIO ENGINE ====================
   let audioCtx = null;
+  let noiseBuffer = null;
+
   function getAudio() {
     if (isMuted) return null;
     try {
@@ -54,69 +65,330 @@
       if (!Ctx) return null;
       if (!audioCtx) audioCtx = new Ctx();
       if (audioCtx.state === "suspended") void audioCtx.resume();
+      if (!noiseBuffer) {
+        const len = audioCtx.sampleRate * 1.2;
+        noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+        const ch = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+      }
       return audioCtx;
     } catch {
       return null;
     }
   }
 
-  function playChiptune(kind) {
+  function playNoiseBurst(ctx, start, dur, filterType, freqStart, freqEnd, gainPeak) {
+    if (!noiseBuffer) return;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(freqStart, start);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), start + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, start);
+    g.gain.linearRampToValueAtTime(gainPeak, start + dur * 0.18);
+    g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(ctx.destination);
+    src.start(start);
+    src.stop(start + dur + 0.02);
+  }
+
+  function playPetSound(filename, isTrick) {
     const ctx = getAudio();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const notes =
-      kind === "trick"
-        ? [523.25, 659.25, 783.99, 1046.5]
-        : kind === "boost"
-        ? [392.0, 523.25, 783.99]
-        : [587.33, 880.0];
 
-    notes.forEach((freq, idx) => {
+    // 1. Puppy / Shiba: realistic energetic double bark ("woof-woof!")
+    if (filename === "blue-dog.png" || filename === "pixel-shiba.png") {
+      [0, 0.17].forEach((offset, idx) => {
+        const t = now + offset;
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = "sawtooth";
+        const base = filename === "pixel-shiba.png" ? 420 : 340;
+        osc.frequency.setValueAtTime(base * (idx === 0 ? 1 : 1.12), t);
+        osc.frequency.exponentialRampToValueAtTime(145, t + 0.12);
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(950, t);
+        filter.Q.value = 2.4;
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.18, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+        osc.connect(filter);
+        filter.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.14);
+        playNoiseBurst(ctx, t, 0.09, "bandpass", 1400, 600, 0.06);
+      });
+      return;
+    }
+
+    // 2. Cat: realistic vocal formant "mee-oww~"
+    if (filename === "headphone-cat.png") {
       const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const f1 = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.linearRampToValueAtTime(760, now + 0.14);
+      osc.frequency.exponentialRampToValueAtTime(410, now + 0.44);
+      f1.type = "bandpass";
+      f1.frequency.setValueAtTime(1400, now);
+      f1.frequency.linearRampToValueAtTime(2100, now + 0.16);
+      f1.frequency.exponentialRampToValueAtTime(850, now + 0.44);
+      f1.Q.value = 3.5;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      osc.connect(f1);
+      f1.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.48);
+      return;
+    }
+
+    // 3. Sports Car: engine rev + turbo blow-off whoosh
+    if (filename === "blue-sports-car.png") {
+      const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = "sawtooth";
+      osc2.type = "triangle";
+      osc.frequency.setValueAtTime(78, now);
+      osc.frequency.exponentialRampToValueAtTime(255, now + 0.34);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.54);
+      osc2.frequency.setValueAtTime(156, now);
+      osc2.frequency.exponentialRampToValueAtTime(510, now + 0.34);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(2200, now + 0.34);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.15, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 0.58);
+      osc2.stop(now + 0.58);
+      playNoiseBurst(ctx, now + 0.3, 0.22, "highpass", 2800, 1200, 0.07);
+      return;
+    }
+
+    // 4. Rocket: thruster ignition rumble + whoosh
+    if (filename === "orange-rocket.png") {
+      playNoiseBurst(ctx, now, 0.58, "lowpass", 1800, 320, 0.22);
+      const sub = ctx.createOscillator();
+      const g = ctx.createGain();
+      sub.type = "triangle";
+      sub.frequency.setValueAtTime(110, now);
+      sub.frequency.exponentialRampToValueAtTime(48, now + 0.5);
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+      sub.connect(g);
+      g.connect(ctx.destination);
+      sub.start(now);
+      sub.stop(now + 0.55);
+      return;
+    }
+
+    // 5. Baby Dragon: cute growly rawr + fire crackle
+    if (filename === "pixel-dragon.png") {
+      const osc = ctx.createOscillator();
+      const f = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.linearRampToValueAtTime(340, now + 0.1);
+      osc.frequency.exponentialRampToValueAtTime(135, now + 0.36);
+      f.type = "bandpass";
+      f.frequency.setValueAtTime(900, now);
+      f.Q.value = 2.8;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.4);
+      playNoiseBurst(ctx, now + 0.06, 0.32, "bandpass", 2400, 900, 0.11);
+      return;
+    }
+
+    // 6. Terminal Robot: expressive R2-D2 style sci-fi droid chirp
+    if (filename === "blue-terminal-robot.png") {
+      const steps = [880, 1320, 1046, 1760];
+      steps.forEach((freq, i) => {
+        const t = now + i * 0.055;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t + 0.048);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.052);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.06);
+      });
+      return;
+    }
+
+    // 7. Game Controller: crisp retro arcade coin/powerup ding
+    if (filename === "green-controller.png") {
+      const notes = isTrick ? [523.25, 659.25, 783.99, 1046.5] : [987.77, 1318.51];
+      notes.forEach((freq, i) => {
+        const t = now + i * 0.075;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "square";
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.07, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + (i === notes.length - 1 ? 0.26 : 0.07));
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.28);
+      });
+      return;
+    }
+
+    // 8. Coffee Buddy: espresso steam hiss + warm ceramic cup clink
+    if (filename === "blue-coffee-cup.png") {
+      playNoiseBurst(ctx, now, 0.26, "highpass", 3400, 2200, 0.08);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(2200, now + 0.04);
+      g.gain.setValueAtTime(0.11, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now + 0.04);
+      osc.stop(now + 0.25);
+      return;
+    }
+
+    // 9. Ghost Buddy: spooky-cute theremin glide
+    if (filename === "pixel-ghost.png") {
+      const osc = ctx.createOscillator();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.linearRampToValueAtTime(760, now + 0.22);
+      osc.frequency.linearRampToValueAtTime(480, now + 0.48);
+      lfo.frequency.value = 9;
+      lfoGain.gain.value = 18;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.12, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      lfo.start(now);
+      osc.stop(now + 0.52);
+      lfo.stop(now + 0.52);
+      return;
+    }
+
+    // 10. Bunny: elastic cartoon "boing!"
+    if (filename === "purple-scarf-bunny.png") {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(720, now + 0.16);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.28);
+      g.gain.setValueAtTime(0.15, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.32);
+      return;
+    }
+
+    // 11. Astronaut: NASA walkie-talkie roger beep
+    if (filename === "yellow-astronaut.png") {
+      playNoiseBurst(ctx, now, 0.06, "bandpass", 1800, 1400, 0.07);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(1600, now + 0.05);
+      g.gain.setValueAtTime(0.11, now + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now + 0.05);
+      osc.stop(now + 0.24);
+      return;
+    }
+
+    // 12. Cyber Fox & Hoodie Panda: cheerful natural marimba/yip chime
+    const chime = filename === "pixel-fox.png" ? [659.25, 987.77, 1318.51] : [523.25, 659.25, 783.99];
+    chime.forEach((freq, i) => {
+      const t = now + i * 0.06;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
       osc.type = "triangle";
-      const t = now + idx * 0.055;
       osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.exponentialRampToValueAtTime(0.075, t + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
+      g.gain.setValueAtTime(0.13, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(g);
+      g.connect(ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.14);
+      osc.stop(t + 0.2);
     });
   }
 
-  function playTalkBlip() {
-    const ctx = getAudio();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    const baseFreq = 360 * voicePitch + (Math.random() - 0.5) * 90;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.032, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.05);
+  // ==================== NATURAL WINDOWS VOICE SPEECH ====================
+  let preferredVoice = null;
+  function pickNaturalVoice() {
+    try {
+      if (!("speechSynthesis" in window)) return;
+      const voices = window.speechSynthesis.getVoices();
+      if (!voices.length) return;
+      preferredVoice =
+        voices.find(v => /natural|aria|jenny|zira|google us english/i.test(v.name) && v.lang.startsWith("en")) ||
+        voices.find(v => v.lang.startsWith("en")) ||
+        voices[0];
+    } catch {
+      // ignore
+    }
+  }
+  pickNaturalVoice();
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = pickNaturalVoice;
   }
 
   function speakAloud(text) {
     if (isMuted || !voiceEnabled || !text) return;
     try {
       if (!("speechSynthesis" in window)) return;
-      // Strip decorative symbols so speech sounds clean and natural
       const clean = text.replace(/[✦✧★♥⚡🔥💨🐾♪♫🦊💚💜>_]/g, "").trim();
       if (!clean) return;
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(clean);
-      utter.pitch = Math.max(0.6, Math.min(2.0, voicePitch));
-      utter.rate = Math.max(0.7, Math.min(1.5, voiceRate));
-      utter.volume = 0.85;
+      if (preferredVoice) utter.voice = preferredVoice;
+      utter.pitch = Math.max(0.85, Math.min(1.55, voicePitch));
+      utter.rate = Math.max(0.85, Math.min(1.25, voiceRate));
+      utter.volume = 0.92;
       window.speechSynthesis.speak(utter);
     } catch {
       // Speech synthesis is optional
@@ -137,18 +409,16 @@
 
     let idx = 0;
     bubble.textContent = "";
-    speakAloud(text);
+    // Slight 180ms delay so the real pet sound (bark/meow/vroom) plays right before the voice speaks!
+    setTimeout(() => speakAloud(text), 180);
 
     typewriterTimer = setInterval(() => {
       idx += 1;
       bubble.textContent = text.slice(0, idx);
-      if (idx % 3 === 1 && !voiceEnabled) {
-        playTalkBlip();
-      }
       if (idx >= text.length) {
         clearInterval(typewriterTimer);
       }
-    }, 28);
+    }, 24);
   }
 
   function applySpriteFrame() {
@@ -171,8 +441,8 @@
     const shouldShowBlink =
       blinkReady && (currentState === "sleep" || currentState === "happy" || blinking);
 
-    const target = shouldShowBlink ? `/sprites/${blinkFile}` : `/sprites/${currentFilename}`;
-    if (!img.src.endsWith(target)) img.src = target;
+    const target = shouldShowBlink ? `/sprites/${blinkFile}` : spriteUrlFor(currentFilename);
+    if (target && !img.src.endsWith(target)) img.src = target;
   }
 
   function scheduleBlink() {
@@ -239,7 +509,7 @@
     window.petOverlay.onState((payload) => {
       if (!payload || typeof payload !== "object") return;
 
-      if (payload.filename && /^[a-z0-9-]+\.png$/.test(payload.filename)) {
+      if (payload.filename && spriteUrlFor(payload.filename)) {
         currentFilename = payload.filename;
       }
 
@@ -262,6 +532,7 @@
       }
       if (payload.facing) stage.dataset.facing = String(payload.facing);
       if (payload.movement) stage.dataset.movement = payload.movement;
+      if (payload.size) stage.dataset.size = payload.size;
 
       applySpriteFrame();
       showTypewriterBubble(payload.bubble || "");
@@ -275,7 +546,7 @@
         lastReactionId = payload.reactionId;
         const isSuper = payload.bubble && payload.bubble.includes("SUPER TRICK");
         spawnParticleBurst(currentParticles, isSuper ? 12 : payload.state === "boost" ? 8 : 6);
-        playChiptune(isSuper ? "trick" : payload.state === "boost" ? "boost" : "happy");
+        playPetSound(currentFilename, Boolean(isSuper));
       }
     });
 
@@ -291,6 +562,8 @@
   stage.addEventListener("pointerdown", (e) => {
     if (e.button === 2) return;
     if (e.button !== 0) return;
+    // Unlock audio context immediately on user gesture
+    getAudio();
     pointerDown = true;
     moved = false;
     startScreenX = e.screenX;

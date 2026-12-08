@@ -2,12 +2,18 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  evaluatePasswordStrength,
+  forgetRecentEmail,
+  getRecentEmails,
+  listAllUsers,
   loginWithEmail,
   signInWithGoogleProfile,
   signUpWithEmail,
+  type RecentEmailEntry,
 } from "@/lib/auth";
+import BrandLogo from "./BrandLogo";
 
 interface GoogleTokenClient {
   requestAccessToken: () => void;
@@ -28,8 +34,6 @@ declare global {
     };
   }
 }
-
-const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "";
 
 function GoogleLogo() {
   return (
@@ -61,80 +65,97 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // Interactive Google Account chooser modal when no real OAuth client ID is configured
   const [googleModalOpen, setGoogleModalOpen] = useState(false);
   const [googleEmail, setGoogleEmail] = useState("");
   const [googleName, setGoogleName] = useState("");
+  const [recentEmails, setRecentEmails] = useState<RecentEmailEntry[]>([]);
+  const savedGoogleAccounts = listAllUsers().filter(u => u.provider === "google");
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    const list = getRecentEmails();
+    setRecentEmails(list);
+    if (!isSignup && list.length > 0) {
+      const lastEmailAcct = list.find(e => e.provider === "email") ?? list[0];
+      if (lastEmailAcct) setEmail(lastEmailAcct.email);
+    }
+  }, [isSignup]);
+
+  const strength = evaluatePasswordStrength(password);
+
+  const getRedirectTarget = () => {
+    if (typeof window === "undefined") return "/studio";
+    const next = new URLSearchParams(window.location.search).get("next");
+    return next && next.startsWith("/") && !next.startsWith("//") ? next : "/studio";
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setBusy(true);
 
-    const result = isSignup
-      ? signUpWithEmail(name, email, password)
-      : loginWithEmail(email, password);
+    try {
+      const result = isSignup
+        ? await signUpWithEmail(name, email, password, confirmPassword)
+        : await loginWithEmail(email, password, rememberMe);
 
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      router.push(getRedirectTarget());
+    } finally {
+      setBusy(false);
     }
-    router.push("/studio");
   };
 
-  const handleGoogleClick = () => {
+  const handleGoogleClick = async () => {
     setError("");
 
-    // If a real Google OAuth Client ID is provided via NEXT_PUBLIC_GOOGLE_CLIENT_ID,
-    // use Google Identity Services OAuth popup directly.
-    if (GOOGLE_CLIENT_ID && window.google?.accounts?.oauth2) {
+    // Open the REAL Google Account Chooser (accounts.google.com) in your browser when configured
+    if (window.spriteLab?.googleOAuthLogin) {
       setBusy(true);
-      const client = window.google.accounts.oauth2.initTokenClient({
-        client_id: GOOGLE_CLIENT_ID,
-        scope: "openid email profile",
-        callback: async resp => {
-          if (!resp.access_token) {
-            setBusy(false);
-            setError("Google sign-in was cancelled.");
-            return;
-          }
-          try {
-            const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-              headers: { Authorization: `Bearer ${resp.access_token}` },
-            });
-            const info = (await res.json()) as {
-              name?: string;
-              email?: string;
-              picture?: string;
-            };
-            if (info.email) {
-              signInWithGoogleProfile({
-                name: info.name ?? info.email.split("@")[0] ?? "Google User",
-                email: info.email,
-                avatar: info.picture,
-              });
-              router.push("/studio");
-            } else {
-              setError("Could not read Google account profile.");
-            }
-          } catch {
-            setError("Google sign-in failed. Please try again.");
-          } finally {
-            setBusy(false);
-          }
-        },
-      });
-      client.requestAccessToken();
+      try {
+        const res = await window.spriteLab.googleOAuthLogin();
+        if (res.ok) {
+          const loginRes = signInWithGoogleProfile({
+            name: res.profile.name,
+            email: res.profile.email,
+            avatar: res.profile.picture,
+          });
+          if (!loginRes.ok) setError(loginRes.error);
+          else router.push(getRedirectTarget());
+          return;
+        }
+        if (res.needsSetup) {
+          setGoogleModalOpen(true);
+          return;
+        }
+        setError(res.error);
+      } catch {
+        setError("Google sign-in failed. Please try again.");
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
-    // Otherwise open the built-in Google account chooser modal so it works immediately
     setGoogleModalOpen(true);
+  };
+
+  const handleQuickGooglePick = (acct: { name: string; email: string; avatar?: string }) => {
+    const res = signInWithGoogleProfile(acct);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    setGoogleModalOpen(false);
+    router.push(getRedirectTarget());
   };
 
   const handleGoogleModalSubmit = (e: React.FormEvent) => {
@@ -144,26 +165,24 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
       setError("Please enter a valid Google email address.");
       return;
     }
-    signInWithGoogleProfile({
+    const res = signInWithGoogleProfile({
       name: googleName.trim() || cleanEmail.split("@")[0] || "Google User",
       email: cleanEmail,
     });
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
     setGoogleModalOpen(false);
-    router.push("/studio");
+    router.push(getRedirectTarget());
   };
 
   return (
     <main className="auth-page">
       <header className="auth-topbar">
-        <Link className="brand" href="/">
-          <span className="brand-mark">✦</span>
-          <span>
-            sprite<span className="brand-light">lab</span>
-            <small>DESKTOP PET STUDIO</small>
-          </span>
-        </Link>
-        <Link href="/studio" className="text-link">
-          Continue as guest →
+        <BrandLogo />
+        <Link href="/" className="text-link">
+          ← Back to home
         </Link>
       </header>
 
@@ -195,12 +214,12 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
 
         <div className="auth-form-card">
           <div className="auth-header">
-            <span className="eyebrow">{isSignup ? "GET STARTED" : "ACCOUNT"}</span>
+            <span className="eyebrow">{isSignup ? "GET STARTED" : "SECURE LOGIN"}</span>
             <h1>{isSignup ? "Create an account" : "Log in to SpriteLab"}</h1>
             <p>
               {isSignup
-                ? "Sign up with Google or email in seconds."
-                : "Sign in with Google or your email and password."}
+                ? "Sign up with Google or a strong email password."
+                : "Sign in to unlock Studio and launch your desktop pets."}
             </p>
           </div>
 
@@ -208,7 +227,7 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
             type="button"
             className="google-auth-btn"
             disabled={busy}
-            onClick={handleGoogleClick}
+            onClick={() => void handleGoogleClick()}
           >
             <GoogleLogo />
             <span>{isSignup ? "Sign up with Google" : "Continue with Google"}</span>
@@ -224,7 +243,7 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
             </div>
           )}
 
-          <form className="auth-form" onSubmit={handleSubmit}>
+          <form className="auth-form" onSubmit={e => void handleSubmit(e)}>
             {isSignup && (
               <label className="auth-field">
                 <span>Full Name</span>
@@ -242,6 +261,7 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
               <span>Email Address</span>
               <input
                 type="email"
+                autoComplete="email"
                 placeholder="you@gmail.com"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
@@ -249,12 +269,48 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
               />
             </label>
 
+            {!isSignup && recentEmails.length > 0 && (
+              <div className="recent-emails-wrap">
+                <span className="recent-emails-label">Saved emails:</span>
+                <div className="recent-emails-list">
+                  {recentEmails.map(entry => (
+                    <span key={entry.email} className="recent-email-chip">
+                      <button
+                        type="button"
+                        className="recent-email-pick"
+                        onClick={() => {
+                          if (entry.provider === "google") {
+                            handleQuickGooglePick(entry);
+                          } else {
+                            setEmail(entry.email);
+                          }
+                        }}
+                      >
+                        {entry.email}
+                      </button>
+                      <button
+                        type="button"
+                        className="recent-email-del"
+                        title="Forget saved email"
+                        onClick={() => {
+                          forgetRecentEmail(entry.email);
+                          setRecentEmails(getRecentEmails());
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <label className="auth-field">
               <span>Password</span>
               <div className="auth-pass-wrap">
                 <input
                   type={showPass ? "text" : "password"}
-                  placeholder={isSignup ? "At least 6 characters" : "Enter your password"}
+                  placeholder={isSignup ? "8+ chars, A-Z, a-z, 0-9" : "Enter your password"}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   required
@@ -269,8 +325,56 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
               </div>
             </label>
 
+            {isSignup && password.length > 0 && (
+              <div className="strength-box">
+                <div className="strength-bars" data-score={strength.score}>
+                  {[1, 2, 3, 4].map(lvl => (
+                    <span key={lvl} className={strength.score >= lvl ? "filled" : ""} />
+                  ))}
+                </div>
+                <div className="strength-meta">
+                  <strong>{strength.label}</strong>
+                  <div className="strength-reqs">
+                    <span className={strength.hasMinLength ? "ok" : ""}>8+ chars</span>
+                    <span className={strength.hasUpper && strength.hasLower ? "ok" : ""}>
+                      Aa
+                    </span>
+                    <span className={strength.hasNumber ? "ok" : ""}>0-9</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {isSignup && (
+              <label className="auth-field">
+                <span>Confirm Password</span>
+                <input
+                  type={showPass ? "text" : "password"}
+                  placeholder="Re-enter your password"
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  required
+                />
+              </label>
+            )}
+
+            {!isSignup && (
+              <label className="auth-remember">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={e => setRememberMe(e.target.checked)}
+                />
+                <span>Keep me signed in for 7 days</span>
+              </label>
+            )}
+
             <button type="submit" className="primary-button auth-submit" disabled={busy}>
-              {isSignup ? "Create Account →" : "Log In →"}
+              {busy
+                ? "Securing session…"
+                : isSignup
+                ? "Create Secure Account →"
+                : "Log In →"}
             </button>
           </form>
 
@@ -285,6 +389,10 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
               </>
             )}
           </p>
+
+          <div className="auth-security-note">
+            🔒 PBKDF2-SHA256 salted hashing · Brute-force lockout · Electron IPC session guard
+          </div>
         </div>
       </section>
 
@@ -293,10 +401,34 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
           <div className="auth-modal" onClick={e => e.stopPropagation()}>
             <div className="auth-modal-head">
               <GoogleLogo />
-              <h3>Sign in with Google</h3>
+              <h3>Choose a Google account</h3>
             </div>
+
+            {savedGoogleAccounts.length > 0 && (
+              <div className="google-account-list">
+                {savedGoogleAccounts.map(acct => (
+                  <button
+                    key={acct.id}
+                    type="button"
+                    className="google-account-row"
+                    onClick={() => handleQuickGooglePick(acct)}
+                  >
+                    <span className="user-avatar small">
+                      {acct.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="google-account-meta">
+                      <strong>{acct.name}</strong>
+                      <small>{acct.email}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <p className="auth-modal-sub">
-              Choose or enter your Google account to continue to SpriteLab.
+              {savedGoogleAccounts.length > 0
+                ? "Or sign in with another Google account:"
+                : "Enter your Google account to continue to SpriteLab:"}
             </p>
 
             <form className="auth-form" onSubmit={handleGoogleModalSubmit}>
@@ -308,7 +440,7 @@ export default function AuthCard({ mode }: { mode: "login" | "signup" }) {
                   value={googleEmail}
                   onChange={e => setGoogleEmail(e.target.value)}
                   required
-                  autoFocus
+                  autoFocus={savedGoogleAccounts.length === 0}
                 />
               </label>
 

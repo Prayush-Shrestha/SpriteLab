@@ -1,10 +1,129 @@
-import { BrowserWindow, ipcMain, Menu, screen } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, screen } from "electron";
+import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { spriteBehaviors, spriteFiles } from "./sprites.js";
+import { spriteBehaviors, type SpriteBehavior } from "./sprites.js";
+import {
+  customPetToBehavior,
+  loadCustomPets,
+  loadPreferences,
+  savePreferences,
+} from "./custom-pets.js";
 
 export type PetSize = "small" | "medium" | "large";
 type Motion = "idle" | "walk" | "sleep" | "happy" | "boost" | "drag" | "fall";
+
+interface PetProgress {
+  xp: number;
+  level: number;
+  happiness: number;
+  feeds: number;
+}
+
+const PET_SNACKS: Record<string, { icon: string; name: string }> = {
+  robot: { icon: "⚡", name: "Energy Cell" },
+  dog: { icon: "🦴", name: "Crunchy Bone" },
+  shiba: { icon: "🦴", name: "Golden Treat" },
+  cat: { icon: "🐟", name: "Tuna Snack" },
+  car: { icon: "⛽", name: "Turbo Fuel" },
+  coffee: { icon: "🫘", name: "Espresso Bean" },
+  panda: { icon: "🎋", name: "Bamboo Roll" },
+  bunny: { icon: "🥕", name: "Sweet Carrot" },
+  astronaut: { icon: "⭐", name: "Star Candy" },
+  rocket: { icon: "🔥", name: "Plasma Boost" },
+  controller: { icon: "🍕", name: "Gamer Pizza" },
+  dragon: { icon: "🌶️", name: "Fire Pepper" },
+  ghost: { icon: "🍬", name: "Moon Candy" },
+  fox: { icon: "🫐", name: "Cyber Berry" },
+};
+
+let progressCache: Record<string, PetProgress> | null = null;
+let focusEndsAt: number | null = null;
+let focusLabel: string | null = null;
+
+interface BallToy {
+  window: BrowserWindow;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  catches: number;
+  lastCatchAt: number;
+  expiresAt: number;
+}
+let activeBall: BallToy | null = null;
+
+function resolveBehavior(id: string): SpriteBehavior | null {
+  if (Object.hasOwn(spriteBehaviors, id)) return spriteBehaviors[id];
+  const custom = loadCustomPets().find(c => c.id === id);
+  return custom ? customPetToBehavior(custom) : null;
+}
+
+export function isValidPetId(id: string): boolean {
+  return resolveBehavior(id) !== null;
+}
+
+function destroyBall() {
+  if (!activeBall) return;
+  if (!activeBall.window.isDestroyed()) activeBall.window.destroy();
+  activeBall = null;
+}
+
+function progressFile(): string {
+  return path.join(app.getPath("userData"), "pet-progress.json");
+}
+
+function loadAllProgress(): Record<string, PetProgress> {
+  if (progressCache) return progressCache;
+  try {
+    const file = progressFile();
+    if (fs.existsSync(file)) {
+      progressCache = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, PetProgress>;
+      return progressCache;
+    }
+  } catch {
+    // ignore corrupt progress file
+  }
+  progressCache = {};
+  return progressCache;
+}
+
+function saveAllProgress() {
+  if (!progressCache) return;
+  try {
+    const file = progressFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(progressCache, null, 2), "utf8");
+  } catch {
+    // ignore write error
+  }
+}
+
+function getProgress(spriteId: string): PetProgress {
+  const all = loadAllProgress();
+  if (!all[spriteId]) {
+    all[spriteId] = { xp: 0, level: 1, happiness: 85, feeds: 0 };
+  }
+  return all[spriteId];
+}
+
+function xpNeededForLevel(level: number): number {
+  return 100 + (level - 1) * 40;
+}
+
+function grantXp(spriteId: string, amount: number, happyBoost = 8): { leveledUp: boolean; level: number } {
+  const p = getProgress(spriteId);
+  p.xp += amount;
+  p.happiness = Math.min(100, p.happiness + happyBoost);
+  let leveledUp = false;
+  while (p.xp >= xpNeededForLevel(p.level)) {
+    p.xp -= xpNeededForLevel(p.level);
+    p.level += 1;
+    leveledUp = true;
+  }
+  saveAllProgress();
+  return { leveledUp, level: p.level };
+}
 
 interface Pet {
   instanceId: string;
@@ -36,34 +155,61 @@ interface Pet {
 }
 
 const sizes: Record<PetSize, { width: number; height: number }> = {
-  small: { width: 160, height: 185 },
-  medium: { width: 225, height: 250 },
-  large: { width: 290, height: 320 },
+  small: { width: 110, height: 145 },
+  medium: { width: 145, height: 180 },
+  large: { width: 185, height: 225 },
 };
 
 const pets = new Map<number, Pet>();
+let prefsLoaded = false;
 let currentSize: PetSize = "medium";
 let chaseMouse = false;
 let sleeping = false;
 let muted = false;
 let voiceEnabled = true;
+
+function ensurePrefsLoaded() {
+  if (prefsLoaded) return;
+  prefsLoaded = true;
+  const p = loadPreferences();
+  currentSize = p.size;
+  muted = p.muted;
+  voiceEnabled = p.voiceEnabled;
+}
 let timer: ReturnType<typeof setInterval> | null = null;
 let listener: ((state: ReturnType<typeof petState>) => void) | null = null;
 let overlayHandlersRegistered = false;
 
 export function petState() {
+  ensurePrefsLoaded();
   const list = [...pets.values()].filter(p => !p.window.isDestroyed());
   const first = list[0];
+  const firstBehavior = first ? resolveBehavior(first.spriteId) : null;
+  const prog = first ? getProgress(first.spriteId) : null;
+  const snack = first ? (PET_SNACKS[first.spriteId] ?? { icon: "🍪", name: "Snack" }) : null;
+  const focusRemainingSec =
+    focusEndsAt !== null ? Math.max(0, Math.ceil((focusEndsAt - Date.now()) / 1000)) : 0;
+
   return {
     visible: list.some(p => p.window.isVisible()),
     spriteId: first?.spriteId ?? null,
-    activeName: first ? (spriteBehaviors[first.spriteId]?.name ?? null) : null,
+    activeName: firstBehavior?.name ?? null,
     count: list.length,
     chaseMouse,
     sleeping,
     muted,
     voiceEnabled,
     size: currentSize,
+    ballActive: Boolean(activeBall && !activeBall.window.isDestroyed()),
+    level: prog?.level ?? 1,
+    xp: prog?.xp ?? 0,
+    xpMax: prog ? xpNeededForLevel(prog.level) : 100,
+    happiness: prog?.happiness ?? 85,
+    snackIcon: snack?.icon ?? "🍪",
+    snackName: snack?.name ?? "Snack",
+    focusActive: focusEndsAt !== null && focusRemainingSec > 0,
+    focusRemainingSec,
+    focusLabel: focusLabel ?? "",
     pets: list.map(p => ({
       instanceId: p.instanceId,
       spriteId: p.spriteId,
@@ -89,7 +235,7 @@ function finite(value: unknown): value is number {
 }
 
 function validSprite(id: string) {
-  return Object.hasOwn(spriteFiles, id) && Object.hasOwn(spriteBehaviors, id);
+  return isValidPetId(id);
 }
 
 function senderPet(event: Electron.IpcMainEvent) {
@@ -104,12 +250,12 @@ function areaFor(pet: Pet) {
 }
 
 function isFlying(spriteId: string) {
-  const m = spriteBehaviors[spriteId]?.movement;
+  const m = resolveBehavior(spriteId)?.movement;
   return m === "fly" || m === "float";
 }
 
 function realTimeLine(spriteId: string): string {
-  const behavior = spriteBehaviors[spriteId];
+  const behavior = resolveBehavior(spriteId) ?? spriteBehaviors.robot;
   const now = new Date();
   const hour = now.getHours();
   const timeStr = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -126,7 +272,7 @@ function realTimeLine(spriteId: string): string {
 }
 
 function render(pet: Pet, force = false) {
-  const behavior = spriteBehaviors[pet.spriteId];
+  const behavior = resolveBehavior(pet.spriteId) ?? spriteBehaviors.robot;
   const airborneRatio = Math.max(0, Math.min(1, (pet.groundY - pet.y) / 260));
   const payload = {
     filename: behavior.filename,
@@ -140,6 +286,7 @@ function render(pet: Pet, force = false) {
     bubble: Date.now() < pet.bubbleUntil ? pet.bubble : "",
     reactionId: pet.reactionId,
     airborneRatio: Number(airborneRatio.toFixed(2)),
+    size: currentSize,
     muted,
     voiceEnabled,
   };
@@ -163,7 +310,7 @@ function speak(pet: Pet, customText?: string, durationMs = 3400) {
 
 function react(pet: Pet) {
   if (sleeping) sleeping = false;
-  const behavior = spriteBehaviors[pet.spriteId];
+  const behavior = resolveBehavior(pet.spriteId) ?? spriteBehaviors.robot;
   const boostAction = behavior.clickAction === "turbo" || behavior.clickAction === "blast";
   pet.state = boostAction ? "boost" : "happy";
   pet.reactionUntil = Date.now() + (boostAction ? 1150 : 950);
@@ -175,7 +322,12 @@ function react(pet: Pet) {
     pet.vy = -10.5; // real-time joyful jump!
   }
 
-  speak(pet, undefined, 3400);
+  const { leveledUp, level } = grantXp(pet.spriteId, 8, 5);
+  speak(
+    pet,
+    leveledUp ? `🎉 LEVEL UP! I'm now Level ${level}!` : undefined,
+    leveledUp ? 4200 : 3400
+  );
   notify();
 }
 
@@ -186,6 +338,16 @@ function closeOne(pet: Pet) {
 function contextMenu(pet: Pet) {
   Menu.buildFromTemplate([
     { label: "Play / Talk ✨", click: () => react(pet) },
+    {
+      label: `Feed ${(PET_SNACKS[pet.spriteId]?.icon ?? "🍪")} ${(PET_SNACKS[pet.spriteId]?.name ?? "Snack")}`,
+      click: () => feedPetAll(),
+    },
+    { label: "Throw Ball 🎾", click: () => throwBall() },
+    {
+      label: focusEndsAt ? "Stop Focus Timer ⏱" : "Start 25m Focus Timer ⏱",
+      click: () => (focusEndsAt ? stopFocusTimer() : startFocusTimer(25, "Focus")),
+    },
+    { type: "separator" },
     { label: chaseMouse ? "Stop chasing mouse" : "Chase mouse", click: () => setChaseMouse(!chaseMouse) },
     { label: sleeping ? "Wake up" : "Take a nap", click: () => toggleSleepAll() },
     { label: voiceEnabled ? "Voice Talking: ON 🗣" : "Voice Talking: OFF", click: () => setVoiceEnabled(!voiceEnabled) },
@@ -299,6 +461,36 @@ function tick() {
   const now = Date.now();
   const cursor = screen.getCursorScreenPoint();
 
+  // Update interactive bouncy desktop ball if active
+  if (activeBall) {
+    if (activeBall.window.isDestroyed() || now > activeBall.expiresAt) {
+      destroyBall();
+      notify();
+    } else {
+      const bArea = screen.getDisplayNearestPoint({
+        x: Math.round(activeBall.x),
+        y: Math.round(activeBall.y),
+      }).workArea;
+      const bFloor = bArea.y + bArea.height - 48;
+      activeBall.vy += 0.45;
+      activeBall.x += activeBall.vx;
+      activeBall.y += activeBall.vy;
+      if (activeBall.y >= bFloor) {
+        activeBall.y = bFloor;
+        activeBall.vy = Math.abs(activeBall.vy) > 2.2 ? -activeBall.vy * 0.72 : 0;
+        activeBall.vx *= 0.94;
+      }
+      if (activeBall.x <= bArea.x) {
+        activeBall.x = bArea.x;
+        activeBall.vx = Math.abs(activeBall.vx) * 0.85;
+      } else if (activeBall.x >= bArea.x + bArea.width - 48) {
+        activeBall.x = bArea.x + bArea.width - 48;
+        activeBall.vx = -Math.abs(activeBall.vx) * 0.85;
+      }
+      activeBall.window.setPosition(Math.round(activeBall.x), Math.round(activeBall.y), false);
+    }
+  }
+
   for (const pet of pets.values()) {
     if (pet.window.isDestroyed() || !pet.window.isVisible() || pet.dragOffset) continue;
 
@@ -307,10 +499,10 @@ function tick() {
     const minX = area.x;
     const maxX = Math.max(area.x, area.x + area.width - dim.width);
     const minY = area.y + 8;
-    const floor = Math.max(area.y, area.y + area.height - dim.height + 6);
+    const floor = Math.max(area.y, area.y + area.height - dim.height - 4);
     pet.groundY = floor;
 
-    const behavior = spriteBehaviors[pet.spriteId];
+    const behavior = resolveBehavior(pet.spriteId) ?? spriteBehaviors.robot;
     const flying = isFlying(pet.spriteId);
     const baseSpeed = behavior.speed * 0.55; // smooth 60fps per-frame step
 
@@ -335,8 +527,27 @@ function tick() {
       pet.petRubScore = Math.max(0, pet.petRubScore - 1);
     }
 
-    // Spontaneous real-time chatter
-    if (!sleeping && now >= pet.nextChatAt && now >= pet.bubbleUntil) {
+    // Focus timer completion check!
+    if (focusEndsAt !== null && now >= focusEndsAt) {
+      const doneLabel = focusLabel ?? "Focus";
+      focusEndsAt = null;
+      focusLabel = null;
+      const { leveledUp, level } = grantXp(pet.spriteId, 50, 20);
+      pet.state = "boost";
+      pet.reactionUntil = now + 1600;
+      if (!flying) pet.vy = -12;
+      speak(
+        pet,
+        leveledUp
+          ? `🎉 ${doneLabel} done! LEVEL ${level} unlocked!`
+          : `⏱ ${doneLabel} complete! Great job — take a break!`,
+        5000
+      );
+      notify();
+    }
+
+    // Spontaneous real-time chatter (paused during Focus mode so pet doesn't distract you)
+    if (!sleeping && focusEndsAt === null && now >= pet.nextChatAt && now >= pet.bubbleUntil) {
       speak(pet, undefined, 3400);
     }
 
@@ -346,6 +557,46 @@ function tick() {
       pet.state = "sleep";
       pet.vx *= 0.82;
       if (flying) pet.vy *= 0.85;
+    } else if (activeBall && !activeBall.window.isDestroyed()) {
+      // Chase & catch the bouncy ball!
+      const bdx = activeBall.x + 24 - centerX;
+      const bdy = activeBall.y + 24 - centerY;
+      const bDist = Math.hypot(bdx, bdy);
+      if (bDist < 60 && now - activeBall.lastCatchAt > 650) {
+        activeBall.lastCatchAt = now;
+        activeBall.catches += 1;
+        activeBall.vy = -12.5;
+        activeBall.vx = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 4);
+        pet.state = "happy";
+        pet.reactionUntil = now + 750;
+        if (!flying) pet.vy = -9.5;
+        const { leveledUp, level } = grantXp(pet.spriteId, 15, 12);
+        speak(
+          pet,
+          leveledUp
+            ? `🎉 LEVEL ${level}! Nice catch! 🎾`
+            : `Got it! 🎾 (+15 XP)`,
+          2400
+        );
+        if (activeBall.catches >= 3) {
+          setTimeout(() => {
+            destroyBall();
+            notify();
+          }, 900);
+        }
+        notify();
+      } else {
+        const desiredVx = (bdx / Math.max(1, bDist)) * baseSpeed * 1.75;
+        pet.vx += (desiredVx - pet.vx) * 0.2;
+        if (flying) {
+          const desiredVy = (bdy / Math.max(1, bDist)) * baseSpeed * 1.65;
+          pet.vy += (desiredVy - pet.vy) * 0.18;
+        } else if (pet.y >= floor - 1 && pet.vy >= 0 && Math.abs(bdx) < 120) {
+          pet.vy = -8.2;
+        }
+        if (Math.abs(bdx) > 4) pet.facing = bdx >= 0 ? 1 : -1;
+        pet.state = "walk";
+      }
     } else if (chaseMouse && !inReaction) {
       // Real-time cursor tracking (2D for flyers, horizontal + hop for ground)
       if (distCursor > 72) {
@@ -467,13 +718,16 @@ function stopTimerIfEmpty() {
 }
 
 function createPet(id: string) {
-  if (!validSprite(id)) throw new Error("Unknown sprite");
+  ensurePrefsLoaded();
+  const behavior = resolveBehavior(id);
+  if (!behavior) throw new Error("Unknown sprite");
   registerOverlayHandlers();
+  savePreferences({ lastPetId: id });
   const area = screen.getPrimaryDisplay().workArea;
   const dimensions = sizes[currentSize];
   const flying = isFlying(id);
   const x = Math.max(area.x, area.x + area.width - dimensions.width - 48);
-  const floor = Math.max(area.y, area.y + area.height - dimensions.height + 6);
+  const floor = Math.max(area.y, area.y + area.height - dimensions.height - 4);
   const y = flying ? Math.max(area.y + 80, floor - 160) : floor;
 
   const window = new BrowserWindow({
@@ -496,7 +750,6 @@ function createPet(id: string) {
     },
   });
 
-  const behavior = spriteBehaviors[id];
   const greeting = behavior.phrases[0] ?? "Hello!";
   const pet: Pet = {
     instanceId: randomUUID(),
@@ -538,7 +791,7 @@ function createPet(id: string) {
     notify();
   });
   void window.loadURL(
-    `spritelab://app/desktop-overlay.html?sprite=${encodeURIComponent(spriteFiles[id])}`
+    `spritelab://app/desktop-overlay.html?sprite=${encodeURIComponent(behavior.filename)}`
   );
   window.showInactive();
   ensureTimer();
@@ -555,7 +808,7 @@ export function showPet(id: string) {
       notify();
       return petState();
     }
-    const existingName = spriteBehaviors[existing.spriteId]?.name ?? "a character";
+    const existingName = resolveBehavior(existing.spriteId)?.name ?? "a character";
     return {
       ...petState(),
       blocked: true,
@@ -570,7 +823,7 @@ export function addPet(id: string) {
   if (!validSprite(id)) throw new Error("Unknown sprite");
   const existing = [...pets.values()].find(p => !p.window.isDestroyed());
   if (existing) {
-    const existingName = spriteBehaviors[existing.spriteId]?.name ?? "a character";
+    const existingName = resolveBehavior(existing.spriteId)?.name ?? "a character";
     return {
       ...petState(),
       blocked: true,
@@ -597,6 +850,7 @@ export function replacePet(id: string) {
 
 export function setMuted(value: boolean) {
   muted = Boolean(value);
+  savePreferences({ muted });
   for (const pet of pets.values()) render(pet, true);
   notify();
   return petState();
@@ -604,6 +858,7 @@ export function setMuted(value: boolean) {
 
 export function setVoiceEnabled(value: boolean) {
   voiceEnabled = Boolean(value);
+  savePreferences({ voiceEnabled });
   for (const pet of pets.values()) render(pet, true);
   notify();
   return petState();
@@ -629,16 +884,68 @@ export function hidePet() {
 }
 
 export function clearAllPets() {
+  destroyBall();
   for (const pet of [...pets.values()]) closeOne(pet);
   return petState();
 }
 
 export function closePet() {
+  destroyBall();
   for (const pet of [...pets.values()]) {
     if (!pet.window.isDestroyed()) pet.window.destroy();
   }
   pets.clear();
   stopTimerIfEmpty();
+}
+
+export function throwBall() {
+  if (pets.size === 0) return petState();
+  destroyBall();
+  if (sleeping) sleeping = false;
+
+  const first = [...pets.values()][0];
+  const area = first ? areaFor(first) : screen.getPrimaryDisplay().workArea;
+  const startX = area.x + Math.round(area.width * (0.22 + Math.random() * 0.56));
+  const startY = area.y + 80;
+
+  const ballWin = new BrowserWindow({
+    width: 48,
+    height: 48,
+    x: startX,
+    y: startY,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    backgroundColor: "#00000000",
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  ballWin.setIgnoreMouseEvents(true);
+  ballWin.setAlwaysOnTop(true, "screen-saver");
+  void ballWin.loadURL("spritelab://app/ball-overlay.html");
+  ballWin.showInactive();
+
+  activeBall = {
+    window: ballWin,
+    x: startX,
+    y: startY,
+    vx: (Math.random() < 0.5 ? -1 : 1) * (4.5 + Math.random() * 3.5),
+    vy: -4,
+    catches: 0,
+    lastCatchAt: 0,
+    expiresAt: Date.now() + 14_000,
+  };
+
+  for (const pet of pets.values()) {
+    speak(pet, "Ooh, a ball! I'll catch it! 🎾", 2200);
+  }
+  ensureTimer();
+  notify();
+  return petState();
 }
 
 export function setChaseMouse(enabled: boolean) {
@@ -670,13 +977,58 @@ export function triggerReactAll() {
   return petState();
 }
 
+export function feedPetAll() {
+  for (const pet of pets.values()) {
+    if (sleeping) sleeping = false;
+    const snack = PET_SNACKS[pet.spriteId] ?? { icon: "🍪", name: "Snack" };
+    const prog = getProgress(pet.spriteId);
+    prog.feeds += 1;
+    const { leveledUp, level } = grantXp(pet.spriteId, 25, 25);
+    pet.state = "happy";
+    pet.reactionUntil = Date.now() + 1200;
+    if (!isFlying(pet.spriteId)) pet.vy = -11;
+    speak(
+      pet,
+      leveledUp
+        ? `🎉 LEVEL ${level}! That ${snack.name} was delicious! ${snack.icon}`
+        : `Yum! Loved the ${snack.name}! ${snack.icon} (+25 XP)`,
+      3800
+    );
+  }
+  notify();
+  return petState();
+}
+
+export function startFocusTimer(minutes: number, label = "Focus") {
+  const safeMins = Math.max(1, Math.min(120, Math.round(minutes)));
+  focusEndsAt = Date.now() + safeMins * 60 * 1000;
+  focusLabel = label;
+  for (const pet of pets.values()) {
+    if (sleeping) sleeping = false;
+    speak(pet, `⏱ ${label} timer set for ${safeMins}m! I'll stay quiet and cheer you on.`, 3400);
+  }
+  notify();
+  return petState();
+}
+
+export function stopFocusTimer() {
+  focusEndsAt = null;
+  focusLabel = null;
+  for (const pet of pets.values()) {
+    speak(pet, "Focus timer stopped! Ready to play!", 2400);
+  }
+  notify();
+  return petState();
+}
+
 export function setPetSizeAll(size: PetSize) {
   if (!Object.hasOwn(sizes, size)) throw new Error("Invalid size");
   currentSize = size;
+  savePreferences({ size });
   for (const pet of pets.values()) {
     const area = areaFor(pet);
     const next = sizes[size];
-    const floor = Math.max(area.y, area.y + area.height - next.height + 6);
+    const floor = Math.max(area.y, area.y + area.height - next.height - 4);
     pet.groundY = floor;
     pet.x = Math.max(area.x, Math.min(pet.x, area.x + area.width - next.width));
     if (!isFlying(pet.spriteId)) pet.y = floor;

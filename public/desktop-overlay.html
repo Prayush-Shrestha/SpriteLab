@@ -140,12 +140,12 @@
       transition: transform 0.1s linear, opacity 0.15s ease;
     }
 
-    /* Facing wrapper */
+    /* Facing wrapper — fixed compact pixel size so pets NEVER grow huge or sink below taskbar */
     #facing-wrap {
-      width: 78%;
-      height: 72%;
-      display: grid;
-      place-items: center;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
       transform-origin: center bottom;
       transition: transform 0.12s ease;
     }
@@ -156,21 +156,35 @@
 
     /* Animated sprite container */
     #pet-body {
-      width: 100%;
-      height: 100%;
-      display: grid;
-      place-items: center;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
       transform-origin: center bottom;
       will-change: transform, filter;
     }
 
     #sprite {
-      width: 100%;
-      height: 100%;
+      width: 88px;
+      height: 88px;
       object-fit: contain;
       pointer-events: none;
       image-rendering: auto;
-      filter: drop-shadow(0 5px 8px rgba(0, 0, 0, 0.32));
+      filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.28));
+    }
+
+    #stage[data-size="small"] #sprite {
+      width: 68px;
+      height: 68px;
+    }
+
+    #stage[data-size="medium"] #sprite {
+      width: 92px;
+      height: 92px;
+    }
+
+    #stage[data-size="large"] #sprite {
+      width: 122px;
+      height: 122px;
     }
 
     /* === Expressive State Animations === */

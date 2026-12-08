@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import type { Sprite } from "@/data/sprites";
 import type { PetSize, PetSummaryState } from "@/types/desktop";
+import { logAuditEvent } from "@/lib/analytics";
+import { getCurrentUser } from "@/lib/auth";
 
 export default function DesktopPetControls({
   sprite,
@@ -16,6 +18,7 @@ export default function DesktopPetControls({
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
   const [sayText, setSayText] = useState("");
+  const [nowSecTick, setNowSecTick] = useState(0);
   const [petInfo, setPetInfo] = useState<PetSummaryState>({
     visible,
     spriteId: null,
@@ -47,6 +50,17 @@ export default function DesktopPetControls({
     return () => unsub?.();
   }, [onVisibility]);
 
+  // Smooth 1s countdown refresh while Focus timer is active
+  useEffect(() => {
+    if (!petInfo.focusActive) return;
+    const id = window.setInterval(() => {
+      setNowSecTick(t => t + 1);
+      window.spriteLab?.getPetState().then(setPetInfo).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [petInfo.focusActive]);
+  void nowSecTick;
+
   const run = async (fn: () => Promise<PetSummaryState>, successMsg: string) => {
     if (!window.spriteLab) return;
     setBusy(true);
@@ -76,6 +90,17 @@ export default function DesktopPetControls({
     if (!window.spriteLab) return;
     const text = sayText.trim();
     setSayText("");
+    const u = getCurrentUser();
+    if (u) {
+      logAuditEvent({
+        type: "pet_spoke",
+        email: u.email,
+        name: u.name,
+        status: "success",
+        detail: text ? `Made pet say "${text}"` : "Triggered random pet voice line",
+        petId: petInfo.spriteId ?? undefined,
+      });
+    }
     void run(
       () => window.spriteLab!.sayPet(text || undefined),
       text ? `Pet said: "${text}"` : "Pet spoke a new line!"
@@ -88,38 +113,31 @@ export default function DesktopPetControls({
 
   return (
     <div className="desktop-controls">
-      <div className="desktop-launch-row">
-        <button
-          type="button"
-          className="primary-button desktop-button"
-          disabled={!sprite || busy}
-          onClick={() =>
-            sprite &&
-            void run(
-              () => window.spriteLab!.showPet(sprite.id),
-              `${sprite.name} is alive & talking on your desktop!`
-            )
-          }
-        >
-          ✦ Launch on Desktop
-        </button>
-
-        <button
-          type="button"
-          className="desktop-secondary"
-          disabled={!sprite || busy}
-          title="Add pet to your desktop (only 1 pet allowed at a time)"
-          onClick={() =>
-            sprite &&
-            void run(
-              () => window.spriteLab!.addPet(sprite.id),
-              `${sprite.name} added to your desktop!`
-            )
-          }
-        >
-          + Add
-        </button>
-      </div>
+      <button
+        type="button"
+        className="primary-button desktop-button"
+        disabled={!sprite || busy}
+        onClick={() => {
+          if (!sprite) return;
+          const u = getCurrentUser();
+          void run(async () => {
+            const st = await window.spriteLab!.showPet(sprite.id);
+            if (!st.blocked && u) {
+              logAuditEvent({
+                type: "pet_launched",
+                email: u.email,
+                name: u.name,
+                status: "success",
+                detail: `Launched ${sprite.name} on desktop`,
+                petId: sprite.id,
+              });
+            }
+            return st;
+          }, `${sprite.name} is alive & talking on your desktop!`);
+        }}
+      >
+        ✦ Launch on Desktop
+      </button>
 
       {warning && (
         <div className="pet-warning-banner" role="alert">
@@ -132,12 +150,23 @@ export default function DesktopPetControls({
               type="button"
               className="pet-replace-btn"
               disabled={busy}
-              onClick={() =>
-                void run(
-                  () => window.spriteLab!.replacePet(sprite.id),
-                  `Swapped desktop pet to ${sprite.name}!`
-                )
-              }
+              onClick={() => {
+                const u = getCurrentUser();
+                void run(async () => {
+                  const st = await window.spriteLab!.replacePet(sprite.id);
+                  if (u) {
+                    logAuditEvent({
+                      type: "pet_replaced",
+                      email: u.email,
+                      name: u.name,
+                      status: "success",
+                      detail: `Swapped desktop pet to ${sprite.name}`,
+                      petId: sprite.id,
+                    });
+                  }
+                  return st;
+                }, `Swapped desktop pet to ${sprite.name}!`);
+              }}
             >
               ↻ Replace with {sprite.name}
             </button>
@@ -182,6 +211,20 @@ export default function DesktopPetControls({
             </button>
           </div>
 
+          <div className="pet-xp-row">
+            <span className="pet-level-pill">Lv. {petInfo.level ?? 1}</span>
+            <div className="pet-xp-track" title={`XP ${petInfo.xp ?? 0} / ${petInfo.xpMax ?? 100}`}>
+              <span
+                style={{
+                  width: `${Math.min(100, ((petInfo.xp ?? 0) / Math.max(1, petInfo.xpMax ?? 100)) * 100)}%`,
+                }}
+              />
+            </div>
+            <span className="pet-xp-text">
+              {petInfo.xp ?? 0}/{petInfo.xpMax ?? 100} XP
+            </span>
+          </div>
+
           <form className="pet-say-form" onSubmit={handleSaySubmit}>
             <input
               type="text"
@@ -192,11 +235,30 @@ export default function DesktopPetControls({
               onChange={e => setSayText(e.target.value)}
             />
             <button type="submit" className="pet-say-btn" disabled={busy}>
-              💬 Say
+              Say
             </button>
           </form>
 
-          <div className="pet-action-grid">
+          <div className="pet-action-grid pet-action-4">
+            <button
+              type="button"
+              className="pet-mini-btn"
+              disabled={busy}
+              title={`Feed ${petInfo.snackName ?? "Snack"} (+25 XP)`}
+              onClick={() => {
+                if (!window.spriteLab?.feedPet) {
+                  setWarning("Please restart npm run dev so Electron loads the Feed feature.");
+                  return;
+                }
+                void run(
+                  () => window.spriteLab!.feedPet!(),
+                  `Fed ${petInfo.snackName ?? "snack"}! (+25 XP)`
+                );
+              }}
+            >
+              {petInfo.snackIcon ?? "🍪"} Feed
+            </button>
+
             <button
               type="button"
               className="pet-mini-btn"
@@ -219,7 +281,7 @@ export default function DesktopPetControls({
                 )
               }
             >
-              👀 {petInfo.chaseMouse ? "Chasing" : "Chase"}
+              👀 {petInfo.chaseMouse ? "On" : "Chase"}
             </button>
 
             <button
@@ -235,6 +297,81 @@ export default function DesktopPetControls({
             >
               {petInfo.sleeping ? "☀️ Wake" : "💤 Nap"}
             </button>
+          </div>
+
+          <button
+            type="button"
+            className={`pet-ball-btn ${petInfo.ballActive ? "is-on" : ""}`}
+            disabled={busy}
+            onClick={() => {
+              if (!window.spriteLab?.throwBall) {
+                setWarning("Please restart npm run dev to use Throw Ball.");
+                return;
+              }
+              void run(
+                () => window.spriteLab!.throwBall!(),
+                "Threw a bouncy ball onto your desktop! 🎾"
+              );
+            }}
+          >
+            🎾 {petInfo.ballActive ? "Throw Another Ball" : "Throw Ball on Desktop (+15 XP)"}
+          </button>
+
+          <div className="pet-focus-bar">
+            {petInfo.focusActive ? (
+              <>
+                <span className="pet-focus-clock">
+                  ⏱ {petInfo.focusLabel || "Focus"}{" "}
+                  <strong>
+                    {String(Math.floor((petInfo.focusRemainingSec ?? 0) / 60)).padStart(2, "0")}:
+                    {String((petInfo.focusRemainingSec ?? 0) % 60).padStart(2, "0")}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  className="pet-clear-btn"
+                  disabled={busy}
+                  onClick={() =>
+                    window.spriteLab?.stopFocusTimer &&
+                    void run(() => window.spriteLab!.stopFocusTimer!(), "Focus timer stopped.")
+                  }
+                >
+                  Stop
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="pet-focus-label">⏱ Study Buddy</span>
+                <div className="pet-focus-btns">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      window.spriteLab?.startFocusTimer &&
+                      void run(
+                        () => window.spriteLab!.startFocusTimer!(25, "Focus"),
+                        "25m Focus timer started! Pet will stay quiet until break time."
+                      )
+                    }
+                  >
+                    25m Focus
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      window.spriteLab?.startFocusTimer &&
+                      void run(
+                        () => window.spriteLab!.startFocusTimer!(5, "Break"),
+                        "5m Break timer started!"
+                      )
+                    }
+                  >
+                    5m Break
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="pet-size-row">
@@ -269,17 +406,6 @@ export default function DesktopPetControls({
             </button>
           </div>
         </div>
-      )}
-
-      {visible && (
-        <button
-          type="button"
-          className="desktop-hide"
-          disabled={!visible || busy}
-          onClick={() => void run(() => window.spriteLab!.hidePet(), "Desktop pet hidden.")}
-        >
-          Hide Desktop Pet
-        </button>
       )}
 
       <p role="status">{message}</p>
