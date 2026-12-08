@@ -53,6 +53,22 @@
   let walkFrame = false;
   let blinking = false;
   let typewriterTimer = 0;
+  let trickClearTimer = 0;
+
+  // Elastic entrance pop-in when the pet first spawns
+  stage.classList.add("spawning");
+  setTimeout(() => {
+    stage.classList.remove("spawning");
+    spawnParticleBurst(["✦", "★", "♥"], 7);
+  }, 540);
+
+  function triggerTrick(kind, durationMs) {
+    clearTimeout(trickClearTimer);
+    stage.dataset.trick = kind;
+    trickClearTimer = setTimeout(() => {
+      delete stage.dataset.trick;
+    }, durationMs);
+  }
 
   // ==================== REALISTIC PER-PET AUDIO ENGINE ====================
   let audioCtx = null;
@@ -544,8 +560,27 @@
 
       if (payload.reactionId && payload.reactionId !== lastReactionId) {
         lastReactionId = payload.reactionId;
-        const isSuper = payload.bubble && payload.bubble.includes("SUPER TRICK");
-        spawnParticleBurst(currentParticles, isSuper ? 12 : payload.state === "boost" ? 8 : 6);
+        const text = payload.bubble || "";
+        const isSuper = text.includes("SUPER TRICK");
+        const isMunch =
+          text.includes("Yum!") ||
+          text.includes("LEVEL") ||
+          text.includes("tickles") ||
+          text.includes("Got it!");
+
+        if (isSuper) {
+          triggerTrick("spin", 760);
+          spawnParticleBurst(["★", "✦", "⚡", "🎉"], 12);
+        } else if (isMunch) {
+          triggerTrick("munch", 1120);
+          spawnParticleBurst(["♥", "✦", "★"], 9);
+        } else {
+          stage.classList.remove("squish");
+          void stage.offsetWidth;
+          stage.classList.add("squish");
+          setTimeout(() => stage.classList.remove("squish"), 300);
+          spawnParticleBurst(currentParticles, payload.state === "boost" ? 8 : 6);
+        }
         playPetSound(currentFilename, Boolean(isSuper));
       }
     });
@@ -558,6 +593,44 @@
   let startScreenX = 0;
   let startScreenY = 0;
   let lastClickTime = 0;
+  let lastPassThrough = false;
+
+  function updatePassThrough(clientX, clientY) {
+    if (pointerDown) {
+      if (lastPassThrough) {
+        lastPassThrough = false;
+        window.petOverlay?.setPassThrough(false);
+      }
+      return;
+    }
+    const r = img.getBoundingClientRect();
+    const overPet =
+      r.width > 0 &&
+      clientX >= r.left - 4 &&
+      clientX <= r.right + 4 &&
+      clientY >= r.top - 4 &&
+      clientY <= r.bottom + 4;
+    const shouldIgnore = !overPet;
+    if (shouldIgnore !== lastPassThrough) {
+      lastPassThrough = shouldIgnore;
+      window.petOverlay?.setPassThrough(shouldIgnore);
+    }
+  }
+
+  window.addEventListener("mousemove", (e) => {
+    updatePassThrough(e.clientX, e.clientY);
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    updatePassThrough(e.clientX, e.clientY);
+  });
+
+  window.addEventListener("mouseleave", () => {
+    if (!pointerDown && !lastPassThrough) {
+      lastPassThrough = true;
+      window.petOverlay?.setPassThrough(true);
+    }
+  });
 
   stage.addEventListener("pointerdown", (e) => {
     if (e.button === 2) return;

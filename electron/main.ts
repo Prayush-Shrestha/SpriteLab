@@ -8,6 +8,7 @@ import {
   clearAllPets,
   closePet,
   hidePet,
+  keepPetsOnTop,
   petState,
   setChaseMouse,
   setMuted,
@@ -191,6 +192,10 @@ app
 
     registerHandlers(mainWindow);
     createTray(mainWindow);
+
+    // Ensure pets always stay visibly above Studio whenever Studio is clicked/focused
+    mainWindow.on("focus", () => keepPetsOnTop());
+    mainWindow.on("show", () => keepPetsOnTop());
 
     // Keep desktop pet alive in System Tray when user closes Studio while a pet is running
     mainWindow.on("close", event => {

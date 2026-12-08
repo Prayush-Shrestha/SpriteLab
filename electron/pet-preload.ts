@@ -15,4 +15,5 @@ contextBridge.exposeInMainWorld("petOverlay", {
   dragMove: (screenX: number, screenY: number) =>
     ipcRenderer.send("pet:overlay-drag-move", { screenX, screenY }),
   dragEnd: () => ipcRenderer.send("pet:overlay-drag-end"),
+  setPassThrough: (ignore: boolean) => ipcRenderer.send("pet:overlay-passthrough", Boolean(ignore)),
 });

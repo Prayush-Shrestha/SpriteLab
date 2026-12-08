@@ -192,6 +192,20 @@ export default function Studio({ initialCollection }: { initialCollection: Colle
     }
   };
 
+  const handleDeleteCustomPet = async (id: string) => {
+    if (!window.spriteLab?.deleteCustomPet) return;
+    try {
+      const remaining = await window.spriteLab.deleteCustomPet(id);
+      const mapped = remaining.map(customToSprite);
+      setCustomPets(mapped);
+      if (selected?.id === id) {
+        select(mapped[0] ?? sprites[0]);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const chooseCollection = (next: Collection) => {
     setCollection(next);
     setCategory("All");
@@ -326,6 +340,7 @@ export default function Studio({ initialCollection }: { initialCollection: Colle
         sprite={selected}
         onRandomize={randomize}
         onReset={reset}
+        onDeleteCustomPet={handleDeleteCustomPet}
         visible={petVisible}
         onVisibility={setPetVisible}
       />

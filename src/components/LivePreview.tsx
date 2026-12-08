@@ -20,17 +20,20 @@ export default function LivePreview({
   sprite,
   onRandomize,
   onReset,
+  onDeleteCustomPet,
   visible,
   onVisibility,
 }: {
   sprite: Sprite | null;
   onRandomize: () => void;
   onReset: () => void;
+  onDeleteCustomPet?: (id: string) => Promise<void>;
   visible: boolean;
   onVisibility: (visible: boolean) => void;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [isBlinking, setIsBlinking] = useState(false);
+  const [isJumping, setIsJumping] = useState(false);
   const available = Boolean(sprite && failedSrc !== sprite.src);
   const blinkSrc = sprite ? BLINK_MAP[sprite.src] : undefined;
 
@@ -81,6 +84,7 @@ export default function LivePreview({
         <span className="preview-spark spark-two">✧</span>
         {sprite && (
           <div
+            key={sprite.id}
             className="preview-speech-bubble"
             style={{ borderColor: `${sprite.accent}99` }}
           >
@@ -89,14 +93,18 @@ export default function LivePreview({
         )}
         {sprite && available ? (
           <div
-            className="preview-image"
-            title="Click to wink!"
+            className={`preview-image ${isJumping ? "is-jumping" : ""}`}
+            data-movement={sprite.movement.toLowerCase()}
+            title="Click to jump & wink!"
             onClick={() => {
-              if (!blinkSrc) return;
-              setIsBlinking(true);
-              window.setTimeout(() => setIsBlinking(false), 260);
+              setIsJumping(true);
+              window.setTimeout(() => setIsJumping(false), 520);
+              if (blinkSrc) {
+                setIsBlinking(true);
+                window.setTimeout(() => setIsBlinking(false), 280);
+              }
             }}
-            style={{ cursor: blinkSrc ? "pointer" : "default" }}
+            style={{ cursor: "pointer" }}
           >
             <Image
               src={activeSrc}
@@ -136,6 +144,7 @@ export default function LivePreview({
         available={available}
         onRandomize={onRandomize}
         onReset={onReset}
+        onDeleteCustomPet={onDeleteCustomPet}
       />
       <div className="preview-tip">
         <span>✧</span>

@@ -50,6 +50,13 @@ export default function DesktopPetControls({
     return () => unsub?.();
   }, [onVisibility]);
 
+  // Auto-clear transient status message after 4 seconds
+  useEffect(() => {
+    if (!message) return;
+    const t = window.setTimeout(() => setMessage(""), 4000);
+    return () => window.clearTimeout(t);
+  }, [message]);
+
   // Smooth 1s countdown refresh while Focus timer is active
   useEffect(() => {
     if (!petInfo.focusActive) return;
@@ -209,6 +216,20 @@ export default function DesktopPetControls({
             >
               {isMuted ? "🔇" : "🔊"}
             </button>
+            <button
+              type="button"
+              className="pet-clear-btn"
+              disabled={busy}
+              title="Remove pet from desktop"
+              onClick={() =>
+                void run(
+                  () => window.spriteLab!.clearAllPets(),
+                  "Removed desktop pet."
+                )
+              }
+            >
+              ✕
+            </button>
           </div>
 
           <div className="pet-xp-row">
@@ -222,6 +243,9 @@ export default function DesktopPetControls({
             </div>
             <span className="pet-xp-text">
               {petInfo.xp ?? 0}/{petInfo.xpMax ?? 100} XP
+            </span>
+            <span className="pet-happy-pill" title="Pet Happiness">
+              ♥ {petInfo.happiness ?? 85}%
             </span>
           </div>
 

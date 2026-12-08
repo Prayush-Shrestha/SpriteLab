@@ -140,6 +140,8 @@ interface Pet {
   lastDragX: number;
   lastDragY: number;
   lastDragTime: number;
+  lastWinX: number;
+  lastWinY: number;
   petRubScore: number;
   lastPetRubAt: number;
   reactionUntil: number;
@@ -159,6 +161,11 @@ const sizes: Record<PetSize, { width: number; height: number }> = {
   medium: { width: 145, height: 180 },
   large: { width: 185, height: 225 },
 };
+
+// Strict safe margins inside Windows workArea so pets NEVER sink below the taskbar or clip off-screen
+const SAFE_PAD_X = 24;
+const SAFE_PAD_TOP = 36;
+const SAFE_PAD_BOTTOM = 68;
 
 const pets = new Map<number, Pet>();
 let prefsLoaded = false;
@@ -228,10 +235,6 @@ export function setPetStateChangeListener(
 
 function notify() {
   listener?.(petState());
-}
-
-function finite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 function validSprite(id: string) {
@@ -315,11 +318,9 @@ function react(pet: Pet) {
   pet.state = boostAction ? "boost" : "happy";
   pet.reactionUntil = Date.now() + (boostAction ? 1150 : 950);
 
-  if (boostAction) {
-    pet.vx = pet.facing * behavior.speed * 1.9;
-    if (isFlying(pet.spriteId)) pet.vy = -3.8;
-  } else if (!isFlying(pet.spriteId)) {
-    pet.vy = -10.5; // real-time joyful jump!
+  // Joyful in-place hop so the pet always stays right where you placed it!
+  if (!isFlying(pet.spriteId)) {
+    pet.vy = -8.5;
   }
 
   const { leveledUp, level } = grantXp(pet.spriteId, 8, 5);
@@ -388,24 +389,24 @@ function registerOverlayHandlers() {
     if (pet) contextMenu(pet);
   });
 
-  ipcMain.on("pet:overlay-drag-start", (event, value: unknown) => {
+  ipcMain.on("pet:overlay-passthrough", (event, ignore: unknown) => {
     const pet = senderPet(event);
-    if (!pet || !value || typeof value !== "object") return;
-    const point = value as { offsetX?: unknown; offsetY?: unknown };
+    if (!pet || pet.dragOffset) return;
+    pet.window.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
+
+  ipcMain.on("pet:overlay-drag-start", event => {
+    const pet = senderPet(event);
+    if (!pet) return;
+    // Use Electron's DIP cursor point so 125%/150% Windows DPI never causes position jumps!
+    const cursor = screen.getCursorScreenPoint();
     const bounds = pet.window.getBounds();
-    if (
-      !finite(point.offsetX) ||
-      !finite(point.offsetY) ||
-      point.offsetX < 0 ||
-      point.offsetY < 0 ||
-      point.offsetX > bounds.width ||
-      point.offsetY > bounds.height
-    ) {
-      return;
-    }
-    pet.dragOffset = { x: point.offsetX, y: point.offsetY };
-    pet.lastDragX = pet.x;
-    pet.lastDragY = pet.y;
+    pet.dragOffset = {
+      x: Math.max(0, Math.min(bounds.width, cursor.x - bounds.x)),
+      y: Math.max(0, Math.min(bounds.height, cursor.y - bounds.y)),
+    };
+    pet.lastDragX = bounds.x;
+    pet.lastDragY = bounds.y;
     pet.lastDragTime = Date.now();
     pet.vx = 0;
     pet.vy = 0;
@@ -414,43 +415,49 @@ function registerOverlayHandlers() {
     notify();
   });
 
-  ipcMain.on("pet:overlay-drag-move", (event, value: unknown) => {
+  ipcMain.on("pet:overlay-drag-move", event => {
     const pet = senderPet(event);
-    if (!pet?.dragOffset || !value || typeof value !== "object") return;
-    const point = value as { screenX?: unknown; screenY?: unknown };
-    if (!finite(point.screenX) || !finite(point.screenY)) return;
-    const area = screen.getDisplayNearestPoint({
-      x: Math.round(point.screenX),
-      y: Math.round(point.screenY),
-    }).workArea;
+    if (!pet?.dragOffset) return;
+    const cursor = screen.getCursorScreenPoint();
+    const area = screen.getDisplayNearestPoint(cursor).workArea;
     const bounds = pet.window.getBounds();
-    const nx = Math.max(area.x, Math.min(area.x + area.width - bounds.width, point.screenX - pet.dragOffset.x));
-    const ny = Math.max(area.y, Math.min(area.y + area.height - bounds.height, point.screenY - pet.dragOffset.y));
+    const minX = area.x + SAFE_PAD_X;
+    const maxX = Math.max(minX, area.x + area.width - bounds.width - SAFE_PAD_X);
+    const minY = area.y + SAFE_PAD_TOP;
+    const maxY = Math.max(minY, area.y + area.height - bounds.height - SAFE_PAD_BOTTOM);
+    const nx = Math.max(minX, Math.min(maxX, cursor.x - pet.dragOffset.x));
+    const ny = Math.max(minY, Math.min(maxY, cursor.y - pet.dragOffset.y));
 
-    const now = Date.now();
-    const dt = Math.max(12, now - pet.lastDragTime);
-    pet.vx = Math.max(-14, Math.min(14, ((nx - pet.lastDragX) / dt) * 16));
-    pet.vy = Math.max(-14, Math.min(14, ((ny - pet.lastDragY) / dt) * 16));
     if (Math.abs(nx - pet.x) > 1.5) pet.facing = nx > pet.x ? 1 : -1;
 
     pet.x = nx;
     pet.y = ny;
+    pet.groundY = ny;
+    pet.targetY = ny;
+    pet.vx = 0;
+    pet.vy = 0;
     pet.lastDragX = nx;
     pet.lastDragY = ny;
-    pet.lastDragTime = now;
-    pet.window.setPosition(Math.round(nx), Math.round(ny), false);
+    pet.lastDragTime = Date.now();
+    const rx = Math.round(nx);
+    const ry = Math.round(ny);
+    const dim = sizes[currentSize];
+    pet.lastWinX = rx;
+    pet.lastWinY = ry;
+    pet.window.setBounds({ x: rx, y: ry, width: dim.width, height: dim.height });
   });
 
   ipcMain.on("pet:overlay-drag-end", event => {
     const pet = senderPet(event);
     if (!pet?.dragOffset) return;
     pet.dragOffset = null;
-    if (isFlying(pet.spriteId)) {
-      pet.targetY = pet.y;
-      pet.state = "walk";
-    } else {
-      pet.state = "fall";
-    }
+    // Stay right at the exact spot where the user dropped the pet!
+    pet.groundY = pet.y;
+    pet.targetY = pet.y;
+    pet.vx = 0;
+    pet.vy = 0;
+    pet.state = "idle";
+    pet.idleUntil = Date.now() + 600;
     render(pet, true);
     notify();
   });
@@ -471,7 +478,7 @@ function tick() {
         x: Math.round(activeBall.x),
         y: Math.round(activeBall.y),
       }).workArea;
-      const bFloor = bArea.y + bArea.height - 48;
+      const bFloor = bArea.y + bArea.height - 48 - SAFE_PAD_BOTTOM;
       activeBall.vy += 0.45;
       activeBall.x += activeBall.vx;
       activeBall.y += activeBall.vy;
@@ -487,7 +494,12 @@ function tick() {
         activeBall.x = bArea.x + bArea.width - 48;
         activeBall.vx = -Math.abs(activeBall.vx) * 0.85;
       }
-      activeBall.window.setPosition(Math.round(activeBall.x), Math.round(activeBall.y), false);
+      activeBall.window.setBounds({
+        x: Math.round(activeBall.x),
+        y: Math.round(activeBall.y),
+        width: 48,
+        height: 48,
+      });
     }
   }
 
@@ -496,11 +508,13 @@ function tick() {
 
     const area = areaFor(pet);
     const dim = sizes[currentSize];
-    const minX = area.x;
-    const maxX = Math.max(area.x, area.x + area.width - dim.width);
-    const minY = area.y + 8;
-    const floor = Math.max(area.y, area.y + area.height - dim.height - 4);
-    pet.groundY = floor;
+    const minX = area.x + SAFE_PAD_X;
+    const maxX = Math.max(minX, area.x + area.width - dim.width - SAFE_PAD_X);
+    const minY = area.y + SAFE_PAD_TOP;
+    // Keep pet strictly inside the visible screen, well above the taskbar & bottom controls
+    const maxFloor = Math.max(minY, area.y + area.height - dim.height - SAFE_PAD_BOTTOM);
+    pet.groundY = Math.max(minY, Math.min(maxFloor, pet.groundY));
+    const floor = pet.groundY;
 
     const behavior = resolveBehavior(pet.spriteId) ?? spriteBehaviors.robot;
     const flying = isFlying(pet.spriteId);
@@ -616,31 +630,16 @@ function tick() {
         pet.state = "idle";
       }
     } else if (!inReaction) {
-      if (now < pet.idleUntil) {
-        pet.vx *= 0.82;
-        if (flying) pet.vy *= 0.88;
-        pet.state = "idle";
-        // Look toward mouse cursor when nearby!
-        if (distCursor < 210 && Math.abs(dxCursor) > 16) {
-          pet.facing = dxCursor >= 0 ? 1 : -1;
-        }
-      } else {
-        if (now >= pet.directionChangeAt) {
-          if (Math.random() < 0.5) pet.facing = pet.facing === 1 ? -1 : 1;
-          pet.directionChangeAt = now + 3200 + Math.random() * 4500;
-          pet.idleUntil = now + 700 + Math.random() * 1400;
-          if (flying) {
-            pet.targetY = minY + 40 + Math.random() * Math.max(80, floor - minY - 140);
-          }
-        }
-        const targetVx = pet.facing * baseSpeed;
-        pet.vx += (targetVx - pet.vx) * 0.12;
-        pet.state = "walk";
-
-        // Real hopping physics for hoppers!
-        if (behavior.movement === "hop" && pet.y >= floor - 1 && pet.vy >= 0 && Math.random() < 0.045) {
-          pet.vy = -7.2;
-        }
+      // Stay right where the user placed the pet (breathe, blink, talk, look toward cursor)
+      pet.vx *= 0.72;
+      if (Math.abs(pet.vx) < 0.08) pet.vx = 0;
+      if (flying) {
+        pet.vy *= 0.78;
+        if (Math.abs(pet.vy) < 0.08) pet.vy = 0;
+      }
+      pet.state = "idle";
+      if (distCursor < 260 && Math.abs(dxCursor) > 16) {
+        pet.facing = dxCursor >= 0 ? 1 : -1;
       }
     }
 
@@ -648,35 +647,31 @@ function tick() {
     pet.x += pet.vx;
 
     if (flying) {
-      if (!chaseMouse && !inReaction) {
+      if (chaseMouse || (activeBall && !activeBall.window.isDestroyed())) {
+        pet.y += pet.vy;
+        pet.targetY = pet.y;
+        pet.groundY = pet.y;
+      } else {
+        // Gentle tiny hover right around where the user placed the pet
         const dyTarget = pet.targetY - pet.y;
-        pet.vy += (Math.max(-2.2, Math.min(2.2, dyTarget * 0.015)) - pet.vy) * 0.08;
+        pet.y += dyTarget * 0.14;
       }
-      const hoverBob = Math.sin(now / 420) * 0.45;
-      pet.y += pet.vy + hoverBob;
-      const maxFlyY = Math.max(minY + 40, floor - 35);
       if (pet.y < minY) {
         pet.y = minY;
-        pet.vy = Math.abs(pet.vy) * 0.6;
-      } else if (pet.y > maxFlyY) {
-        pet.y = maxFlyY;
-        pet.vy = -Math.abs(pet.vy) * 0.6;
+        pet.vy = 0;
+      } else if (pet.y > maxFloor) {
+        pet.y = maxFloor;
+        pet.vy = 0;
       }
     } else {
       if (pet.y < floor || pet.vy < 0) {
-        pet.vy += 0.55; // smooth 60fps gravity
+        pet.vy += 0.55; // smooth 60fps hop gravity back to its anchored height
         pet.y += pet.vy;
         if (pet.y >= floor) {
           pet.y = floor;
-          if (Math.abs(pet.vy) > 4.2) {
-            pet.vy = -pet.vy * 0.28; // elastic landing bounce!
-            pet.vx *= 0.72;
-          } else {
-            pet.vy = 0;
-            if (pet.state === "fall") {
-              pet.state = "idle";
-              pet.idleUntil = now + 450;
-            }
+          pet.vy = 0;
+          if (pet.state === "fall") {
+            pet.state = "idle";
           }
         }
       } else {
@@ -696,7 +691,17 @@ function tick() {
       pet.vx = -Math.abs(pet.vx) * 0.7 - 0.5;
     }
 
-    pet.window.setPosition(Math.round(pet.x), Math.round(pet.y), false);
+    // Strictly clamp inside visible workArea so pet NEVER sinks below taskbar or goes off-screen
+    pet.x = Math.max(minX, Math.min(maxX, pet.x));
+    pet.y = Math.max(minY, Math.min(maxFloor, pet.y));
+
+    const rx = Math.round(pet.x);
+    const ry = Math.round(pet.y);
+    if (rx !== pet.lastWinX || ry !== pet.lastWinY) {
+      pet.lastWinX = rx;
+      pet.lastWinY = ry;
+      pet.window.setBounds({ x: rx, y: ry, width: dim.width, height: dim.height });
+    }
     render(pet);
 
     if (pet.state !== pet.lastNotifyState) {
@@ -726,9 +731,14 @@ function createPet(id: string) {
   const area = screen.getPrimaryDisplay().workArea;
   const dimensions = sizes[currentSize];
   const flying = isFlying(id);
-  const x = Math.max(area.x, area.x + area.width - dimensions.width - 48);
-  const floor = Math.max(area.y, area.y + area.height - dimensions.height - 4);
-  const y = flying ? Math.max(area.y + 80, floor - 160) : floor;
+  // Spawn right in the visible upper-middle of the screen (never down at the bottom!)
+  const maxFloor = Math.max(area.y + SAFE_PAD_TOP, area.y + area.height - dimensions.height - SAFE_PAD_BOTTOM);
+  const x = Math.max(area.x + SAFE_PAD_X + 40, area.x + Math.round(area.width * 0.24));
+  const y = Math.min(
+    maxFloor,
+    Math.max(area.y + SAFE_PAD_TOP + 24, area.y + Math.round(area.height * (flying ? 0.26 : 0.42)))
+  );
+  const floor = y;
 
   const window = new BrowserWindow({
     ...dimensions,
@@ -759,13 +769,15 @@ function createPet(id: string) {
     facing: -1,
     x,
     y,
-    vx: -behavior.speed * 0.4,
-    vy: flying ? 0 : -8,
+    vx: 0,
+    vy: 0,
     targetY: y,
     dragOffset: null,
     lastDragX: x,
     lastDragY: y,
     lastDragTime: Date.now(),
+    lastWinX: Math.round(x),
+    lastWinY: Math.round(y),
     petRubScore: 0,
     lastPetRubAt: 0,
     reactionUntil: Date.now() + 900,
@@ -784,16 +796,24 @@ function createPet(id: string) {
   pets.set(contentsId, pet);
   window.setMenuBarVisibility(false);
   window.setAlwaysOnTop(true, "screen-saver");
+  window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.on("closed", () => {
     pets.delete(contentsId);
     stopTimerIfEmpty();
     notify();
   });
+  window.once("ready-to-show", () => {
+    if (window.isDestroyed()) return;
+    window.setAlwaysOnTop(true, "screen-saver");
+    window.showInactive();
+    window.moveTop();
+    render(pet, true);
+    notify();
+  });
   void window.loadURL(
     `spritelab://app/desktop-overlay.html?sprite=${encodeURIComponent(behavior.filename)}`
   );
-  window.showInactive();
   ensureTimer();
   notify();
 }
@@ -839,6 +859,19 @@ export function replacePet(id: string) {
   const existing = [...pets.values()].find(p => !p.window.isDestroyed());
   if (existing) {
     existing.spriteId = id;
+    savePreferences({ lastPetId: id });
+    const area = areaFor(existing);
+    const dim = sizes[currentSize];
+    const floor = Math.max(area.y + SAFE_PAD_TOP, area.y + area.height - dim.height - SAFE_PAD_BOTTOM);
+    existing.groundY = Math.min(existing.groundY, floor);
+    if (isFlying(id)) {
+      const flyY = Math.max(area.y + SAFE_PAD_TOP + 24, area.y + Math.round(area.height * 0.26));
+      existing.targetY = flyY;
+      existing.vy = -2.5;
+    } else {
+      existing.y = Math.min(existing.y, floor);
+      existing.groundY = existing.y;
+    }
     existing.window.showInactive();
     existing.lastRender = "";
     react(existing);
@@ -873,6 +906,15 @@ export function sayPet(text?: string) {
   }
   notify();
   return petState();
+}
+
+export function keepPetsOnTop() {
+  for (const pet of pets.values()) {
+    if (!pet.window.isDestroyed() && pet.window.isVisible()) {
+      pet.window.setAlwaysOnTop(true, "screen-saver");
+      pet.window.moveTop();
+    }
+  }
 }
 
 export function hidePet() {
@@ -1028,10 +1070,10 @@ export function setPetSizeAll(size: PetSize) {
   for (const pet of pets.values()) {
     const area = areaFor(pet);
     const next = sizes[size];
-    const floor = Math.max(area.y, area.y + area.height - next.height - 4);
-    pet.groundY = floor;
-    pet.x = Math.max(area.x, Math.min(pet.x, area.x + area.width - next.width));
-    if (!isFlying(pet.spriteId)) pet.y = floor;
+    const maxFloor = Math.max(area.y + SAFE_PAD_TOP, area.y + area.height - next.height - SAFE_PAD_BOTTOM);
+    pet.groundY = Math.max(area.y + SAFE_PAD_TOP, Math.min(pet.groundY, maxFloor));
+    pet.x = Math.max(area.x + SAFE_PAD_X, Math.min(pet.x, area.x + area.width - next.width - SAFE_PAD_X));
+    pet.y = Math.max(area.y + SAFE_PAD_TOP, Math.min(pet.y, maxFloor));
     pet.window.setBounds({ ...next, x: Math.round(pet.x), y: Math.round(pet.y) });
   }
   notify();
