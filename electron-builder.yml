@@ -1,0 +1,15 @@
+appId: com.spritelab.desktop
+productName: SpriteLab
+compression: store
+directories:
+  output: release
+files:
+  - electron-dist/**/*
+  - out/**/*
+  - package.json
+win:
+  target: nsis
+  icon: public/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

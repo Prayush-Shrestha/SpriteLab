@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>SpriteLab Desktop Pet</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-drag: none; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    #stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      padding-bottom: 10px;
+      cursor: grab;
+    }
+
+    #stage.dragging {
+      cursor: grabbing;
+    }
+
+    /* Speech bubble — sits directly above the pet's head with a cute pointer tail */
+    #bubble {
+      position: relative;
+      max-width: 94%;
+      padding: 5px 11px;
+      border-radius: 13px;
+      background: rgba(15, 20, 38, 0.95);
+      border: 1.5px solid var(--accent, #55d7ff);
+      color: #f4f7ff;
+      font-size: 11.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      text-align: center;
+      word-break: break-word;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      transform: translateY(6px) scale(0.86);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 10;
+      margin-bottom: 2px;
+    }
+
+    #bubble::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      bottom: -6px;
+      transform: translateX(-50%) rotate(45deg);
+      width: 9px;
+      height: 9px;
+      background: rgba(15, 20, 38, 0.94);
+      border-right: 1.5px solid var(--accent, #55d7ff);
+      border-bottom: 1.5px solid var(--accent, #55d7ff);
+    }
+
+    #bubble.visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    /* Floating Zzz for sleep */
+    #zzz-layer {
+      position: absolute;
+      top: 22px;
+      right: 18%;
+      pointer-events: none;
+      z-index: 9;
+      display: none;
+    }
+
+    #stage[data-state="sleep"] #zzz-layer {
+      display: block;
+    }
+
+    .zzz {
+      position: absolute;
+      font-weight: 800;
+      color: #bfe8ff;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+      animation: floatZzz 2.2s ease-in-out infinite;
+    }
+    .zzz:nth-child(1) { font-size: 12px; animation-delay: 0s; left: 0; }
+    .zzz:nth-child(2) { font-size: 15px; animation-delay: 0.7s; left: 10px; }
+    .zzz:nth-child(3) { font-size: 18px; animation-delay: 1.4s; left: 18px; }
+
+    @keyframes floatZzz {
+      0% { opacity: 0; transform: translate(0, 12px) scale(0.7); }
+      25% { opacity: 1; }
+      100% { opacity: 0; transform: translate(12px, -24px) scale(1.15); }
+    }
+
+    /* Particles layer */
+    #particles {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 8;
+      overflow: visible;
+    }
+
+    .particle {
+      position: absolute;
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--accent, #55d7ff);
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+      animation: particleBurst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes particleBurst {
+      0% { opacity: 1; transform: translate(0, 0) scale(0.7) rotate(0deg); }
+      100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.25) rotate(var(--rot)); }
+    }
+
+    /* Dynamic shadow under character */
+    #shadow {
+      position: absolute;
+      bottom: 8px;
+      width: 56%;
+      height: 13px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0) 72%);
+      pointer-events: none;
+      transition: transform 0.1s linear, opacity 0.15s ease;
+    }
+
+    /* Facing wrapper */
+    #facing-wrap {
+      width: 78%;
+      height: 72%;
+      display: grid;
+      place-items: center;
+      transform-origin: center bottom;
+      transition: transform 0.12s ease;
+    }
+
+    #stage[data-facing="-1"] #facing-wrap {
+      transform: scaleX(-1);
+    }
+
+    /* Animated sprite container */
+    #pet-body {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      transform-origin: center bottom;
+      will-change: transform, filter;
+    }
+
+    #sprite {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      image-rendering: auto;
+      filter: drop-shadow(0 5px 8px rgba(0, 0, 0, 0.32));
+    }
+
+    /* === Expressive State Animations === */
+
+    /* Idle: alive breathing + subtle sway */
+    #stage[data-state="idle"] #pet-body {
+      animation: petIdle 2.1s ease-in-out infinite;
+    }
+    @keyframes petIdle {
+      0%, 100% { transform: translateY(0) scale(1, 1); }
+      50% { transform: translateY(-3px) scale(1.03, 0.97); }
+    }
+
+    /* Walk: lively squash-and-stretch waddle */
+    #stage[data-state="walk"] #pet-body {
+      animation: petWalk 0.42s ease-in-out infinite;
+    }
+    @keyframes petWalk {
+      0%, 100% { transform: translateY(0) rotate(-3deg) scale(1.04, 0.96); }
+      25% { transform: translateY(-7px) rotate(1.5deg) scale(0.96, 1.05); }
+      50% { transform: translateY(0) rotate(4deg) scale(1.04, 0.96); }
+      75% { transform: translateY(-7px) rotate(-1.5deg) scale(0.96, 1.05); }
+    }
+
+    /* Cruise (Sports Car): smooth speed tilt + engine rumble */
+    #stage[data-movement="cruise"][data-state="walk"] #pet-body {
+      animation: carCruise 0.24s ease-in-out infinite;
+    }
+    @keyframes carCruise {
+      0%, 100% { transform: translateY(0) skewX(-3deg) scale(1.02, 0.98); }
+      50% { transform: translateY(-2px) skewX(-5deg) scale(1.04, 0.96); }
+    }
+
+    /* Hop (Bunny / Coffee / Controller): elastic bounce */
+    #stage[data-movement="hop"][data-state="walk"] #pet-body {
+      animation: petHop 0.46s ease-in-out infinite;
+    }
+    @keyframes petHop {
+      0%, 100% { transform: translateY(0) scale(1.08, 0.91); }
+      45% { transform: translateY(-10px) rotate(4deg) scale(0.93, 1.09); }
+      70% { transform: translateY(-4px) rotate(-2deg) scale(0.98, 1.03); }
+    }
+
+    /* Fly / Float (Rocket & Astronaut): smooth banking & hover */
+    #stage[data-movement="fly"] #pet-body,
+    #stage[data-movement="float"] #pet-body {
+      animation: petFly 1.4s ease-in-out infinite;
+    }
+    @keyframes petFly {
+      0%, 100% { transform: translateY(0) rotate(-5deg); }
+      50% { transform: translateY(-8px) rotate(5deg); }
+    }
+
+    /* Sleep: cozy squished slow breathing */
+    #stage[data-state="sleep"] #pet-body {
+      animation: petSleep 2.8s ease-in-out infinite;
+      filter: brightness(0.86) saturate(0.9);
+    }
+    @keyframes petSleep {
+      0%, 100% { transform: translateY(5px) scale(1.08, 0.88); }
+      50% { transform: translateY(7px) scale(1.12, 0.84); }
+    }
+
+    /* Happy / Click reaction: joyful jump & wiggle */
+    #stage[data-state="happy"] #pet-body {
+      animation: petHappy 0.45s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+    @keyframes petHappy {
+      0%, 100% { transform: translateY(0) scale(1.06, 0.93) rotate(-6deg); }
+      50% { transform: translateY(-14px) scale(0.94, 1.09) rotate(6deg); }
+    }
+
+    /* Boost (Turbo Car / Rocket Blast): intense forward lean & glow */
+    #stage[data-state="boost"] #pet-body {
+      animation: petBoost 0.16s ease-in-out infinite;
+      filter: drop-shadow(0 0 12px var(--accent, #55d7ff));
+    }
+    @keyframes petBoost {
+      0%, 100% { transform: translateY(-2px) skewX(-10deg) scale(1.08, 0.94); }
+      50% { transform: translateY(-5px) skewX(-13deg) scale(1.11, 0.92); }
+    }
+
+    /* Drag: cute dangling swing */
+    #stage[data-state="drag"] #pet-body {
+      transform-origin: center top;
+      animation: petDrag 0.5s ease-in-out infinite;
+    }
+    @keyframes petDrag {
+      0%, 100% { transform: rotate(-10deg) scale(0.97, 1.05); }
+      50% { transform: rotate(10deg) scale(0.97, 1.05); }
+    }
+
+    /* Fall: stretched downward */
+    #stage[data-state="fall"] #pet-body {
+      transform: scale(0.9, 1.12);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" data-state="idle" data-facing="1" data-movement="walk">
+    <div id="bubble"></div>
+    <div id="zzz-layer" aria-hidden="true">
+      <span class="zzz">Z</span>
+      <span class="zzz">z</span>
+      <span class="zzz">z</span>
+    </div>
+    <div id="particles" aria-hidden="true"></div>
+    <div id="facing-wrap">
+      <div id="pet-body">
+        <img id="sprite" alt="Desktop pet" draggable="false" />
+      </div>
+    </div>
+    <div id="shadow" aria-hidden="true"></div>
+  </div>
+  <script src="/desktop-overlay.js"></script>
+</body>
+</html>
